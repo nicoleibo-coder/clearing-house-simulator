@@ -6,6 +6,10 @@ contract always add up to (last price - trade price). If the day-by-day engine a
 shortcut disagree by one cent, the engine is wrong.
 """
 
+from collections import defaultdict
+from fractions import Fraction
+from math import ceil, floor
+
 from . import ledger
 
 
@@ -29,6 +33,35 @@ def reference_collateral(conn) -> dict[str, int]:
     return result
 
 
+def reference_margin(conn) -> dict[tuple[str, str], tuple[int, int, int]]:
+    """Position, margin and add-on for each member and instrument, from the raw trades."""
+    days = [r[0] for r in conn.execute("SELECT close_date FROM closed_days ORDER BY 1")]
+    if not days:
+        return {}
+    last_day, recent = days[-1], days[-5:]
+    net, recent_volume = defaultdict(int), defaultdict(int)
+    for trade in conn.execute("SELECT trade_date, symbol, buyer, seller, quantity FROM trades "
+                              "WHERE reject_reason IS NULL AND trade_date <= ?", (last_day,)):
+        if trade["trade_date"] >= recent[0]:
+            recent_volume[trade["symbol"]] += trade["quantity"]
+        net[trade["buyer"], trade["symbol"]] += trade["quantity"]
+        net[trade["seller"], trade["symbol"]] -= trade["quantity"]
+    result = {}
+    for term in conn.execute("SELECT i.*, p.price_cents FROM instruments i JOIN prices p "
+                             "USING (symbol) WHERE p.price_date = ?", (last_day,)):
+        held = {m: q for (m, symbol), q in net.items() if symbol == term["symbol"] and q}
+        average = Fraction(recent_volume[term["symbol"]], len(recent))
+        allowed = floor(average * Fraction(term["liquid_bps"], 10_000))
+        per_contract = Fraction(
+            term["multiplier"] * term["price_cents"] * term["margin_bps"], 10_000)
+        for member, quantity in held.items():
+            over = max(abs(quantity) - allowed, 0)
+            margin = ceil(abs(quantity) * per_contract)
+            addon = ceil(ceil(over * per_contract) * Fraction(term["addon_bps"], 10_000))
+            result[member, term["symbol"]] = (quantity, margin, addon)
+    return result
+
+
 def run_checks(conn) -> list[tuple[str, bool, str]]:
     """Return (name, passed, detail) for each check."""
     def one(sql):
@@ -42,6 +75,9 @@ def run_checks(conn) -> list[tuple[str, bool, str]]:
                    "GROUP BY close_date, symbol HAVING SUM(quantity) <> 0)")
     expected = reference_collateral(conn)
     wrong = [m for m, cents in expected.items() if ledger.collateral(conn, m) != cents]
+    saved = {(r[0], r[1]): tuple(r)[2:] for r in conn.execute(
+        "SELECT member_id, symbol, quantity, margin_cents, addon_cents FROM positions "
+        "WHERE close_date = (SELECT MAX(close_date) FROM closed_days)")}
     return [
         ("Every ledger entry balances", unbalanced == 0, f"{unbalanced} unbalanced"),
         ("The whole ledger sums to zero", total == 0, f"off by {total} cents"),
@@ -49,4 +85,6 @@ def run_checks(conn) -> list[tuple[str, bool, str]]:
         ("Longs equal shorts every day", lopsided == 0, f"{lopsided} mismatches"),
         ("Balances match the reference", not wrong,
          f"{len(wrong)} of {len(expected)} members differ"),
+        ("Last day's margin matches the reference", saved == reference_margin(conn),
+         "positions or margin differ"),
     ]

@@ -10,7 +10,11 @@ CREATE TABLE instruments (
     symbol      TEXT PRIMARY KEY,
     multiplier  INTEGER NOT NULL CHECK (multiplier > 0),      -- units per contract
     margin_bps  INTEGER NOT NULL CHECK (margin_bps > 0),      -- initial margin rate
-    fee_cents   INTEGER NOT NULL CHECK (fee_cents >= 0)       -- per contract, each side
+    fee_cents   INTEGER NOT NULL CHECK (fee_cents >= 0),      -- per contract, each side
+    -- Position allowed before extra margin applies, as a share of average daily volume,
+    -- and the extra rate on the contracts above it. 10000 means 100%.
+    liquid_bps  INTEGER NOT NULL CHECK (liquid_bps >= 0),
+    addon_bps   INTEGER NOT NULL CHECK (addon_bps >= 0)
 ) STRICT;
 
 CREATE TABLE trades (
@@ -30,6 +34,7 @@ CREATE TABLE prices (
     price_date   TEXT NOT NULL,
     symbol       TEXT NOT NULL REFERENCES instruments,
     price_cents  INTEGER NOT NULL CHECK (price_cents > 0),
+    volume       INTEGER NOT NULL CHECK (volume >= 0),        -- contracts traded that day
     PRIMARY KEY (price_date, symbol)
 ) STRICT;
 
@@ -42,7 +47,8 @@ CREATE TABLE positions (
     member_id   TEXT NOT NULL REFERENCES members,
     symbol      TEXT NOT NULL REFERENCES instruments,
     quantity    INTEGER NOT NULL,                             -- positive long, negative short
-    margin_cents INTEGER NOT NULL CHECK (margin_cents >= 0),
+    margin_cents INTEGER NOT NULL CHECK (margin_cents >= 0),  -- flat rate on the whole position
+    addon_cents  INTEGER NOT NULL CHECK (addon_cents >= 0),   -- extra for illiquidity
     PRIMARY KEY (close_date, member_id, symbol)
 ) STRICT;
 

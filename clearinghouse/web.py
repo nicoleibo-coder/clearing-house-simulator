@@ -53,13 +53,14 @@ def member(conn, member_id: str) -> str | None:
     if not conn.execute("SELECT 1 FROM members WHERE member_id = ?", (member_id,)).fetchone():
         return None
     positions = [[escape(r["symbol"]), f"{r['quantity']:,}", show(r["price_cents"]),
-                  show(r["value_cents"]), show(r["margin_cents"])]
+                  show(r["value_cents"]), show(r["margin_cents"]),
+                  show(r["addon_cents"])]
                  for r in reports.portfolio(conn, member_id)]
     lines = [[r["entry_date"], escape(r["kind"]), escape(r["memo"]), show(r["amount_cents"])]
              for r in reports.statement(conn, member_id)]
     return page(f"Member {member_id}", (
         '<p><a href="/">All members</a></p><h2>Open positions</h2>'
-        + table(["Instrument", "Contracts", "Price", "Value", "Margin"], positions)
+        + table(["Instrument", "Contracts", "Price", "Value", "Margin", "Illiquidity add-on"], positions)
         + "<h2>Latest 50 ledger lines</h2>" + table(["Date", "Type", "Detail", "Amount"], lines)))
 
 

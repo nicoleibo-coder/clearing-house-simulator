@@ -7,7 +7,7 @@ def member_summary(conn) -> list[dict]:
     """One row per member: collateral held, margin needed and total gain or loss."""
     rows = conn.execute("""
         SELECT m.member_id, m.defaulted_on,
-               COALESCE((SELECT SUM(margin_cents) FROM positions p WHERE p.member_id = m.member_id
+               COALESCE((SELECT SUM(margin_cents + addon_cents) FROM positions p WHERE p.member_id = m.member_id
                          AND p.close_date = (SELECT MAX(close_date) FROM closed_days)), 0) AS margin,
                COALESCE((SELECT SUM(amount_cents) FROM margin_calls c
                          WHERE c.member_id = m.member_id AND c.status = 'paid'), 0) AS paid_in
@@ -22,7 +22,7 @@ def member_summary(conn) -> list[dict]:
 def portfolio(conn, member_id: str) -> list:
     """A member's open positions at the last close."""
     return conn.execute("""
-        SELECT p.symbol, p.quantity, r.price_cents, p.margin_cents,
+        SELECT p.symbol, p.quantity, r.price_cents, p.margin_cents, p.addon_cents,
                p.quantity * r.price_cents * i.multiplier AS value_cents
         FROM positions p
         JOIN prices r ON r.price_date = p.close_date AND r.symbol = p.symbol

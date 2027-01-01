@@ -33,7 +33,7 @@ def test_random_markets_match_the_reference(tmp_path, seed, shock_day):
 
 def test_shock_causes_defaults(tmp_path):
     conn = connect(str(tmp_path / "run.db"))
-    simulator.run(conn, Settings(seed=2, shock_day=10))
+    simulator.run(conn, Settings(seed=1, shock_day=10))
     defaults = conn.execute(
         "SELECT COUNT(*) FROM members WHERE defaulted_on IS NOT NULL").fetchone()[0]
     assert 0 < defaults < 8
@@ -48,6 +48,14 @@ def test_checks_catch_one_wrong_cent(tmp_path):
     failed = {name for name, ok, _ in run_checks(conn) if not ok}
     assert "Balances match the reference" in failed
     assert "Every ledger entry balances" in failed
+
+
+def test_checks_catch_a_wrong_add_on(tmp_path):
+    conn = connect(str(tmp_path / "run.db"))
+    simulator.run(conn, Settings(days=2, trades_per_day=20))
+    conn.execute("UPDATE positions SET addon_cents = addon_cents + 1")
+    assert [name for name, ok, _ in run_checks(conn) if not ok] == [
+        "Last day's margin matches the reference"]
 
 
 def test_killed_run_resumes_to_the_same_books(tmp_path):

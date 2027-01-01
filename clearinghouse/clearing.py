@@ -4,7 +4,8 @@ The house stands between buyer and seller of every trade. At the close it
   1. nets each member's trades into one position per instrument,
   2. moves the day's gains and losses between members (variation margin),
   3. charges fees,
-  4. checks that each member's collateral covers its initial margin, and calls for more.
+  4. checks that each member's collateral covers its margin, including extra margin on
+     positions too big to sell quickly, and calls for more.
 A member that cannot pay a call is marked as defaulted.
 """
 
@@ -13,7 +14,9 @@ from dataclasses import dataclass
 
 from . import ledger
 from .db import transaction
-from .money import percent_round_up
+from .money import BPS, percent_round_up
+
+VOLUME_DAYS = 5  # average daily volume looks back this many closed days, today included
 
 
 class ClearingError(Exception):
@@ -36,9 +39,10 @@ def add_member(conn, member_id: str, funds_cents: int) -> None:
                  (member_id, funds_cents))
 
 
-def add_instrument(conn, symbol: str, multiplier: int, margin_bps: int, fee_cents: int) -> None:
-    conn.execute("INSERT INTO instruments VALUES (?, ?, ?, ?)",
-                 (symbol, multiplier, margin_bps, fee_cents))
+def add_instrument(conn, symbol: str, multiplier: int, margin_bps: int, fee_cents: int,
+                   liquid_bps: int = BPS, addon_bps: int = 0) -> None:
+    conn.execute("INSERT INTO instruments VALUES (?, ?, ?, ?, ?, ?)",
+                 (symbol, multiplier, margin_bps, fee_cents, liquid_bps, addon_bps))
 
 
 def last_closed_day(conn) -> str | None:
@@ -86,8 +90,12 @@ def close_day(conn: sqlite3.Connection, date: str, prices: dict[str, int]) -> No
             raise ClearingError(f"cannot close {date}: {skipped} has trades and is still open")
 
         conn.execute("INSERT INTO closed_days VALUES (?)", (date,))
-        conn.executemany("INSERT INTO prices VALUES (?, ?, ?)",
-                         [(date, symbol, price) for symbol, price in sorted(prices.items())])
+        volumes = dict(conn.execute(
+            "SELECT symbol, SUM(quantity) FROM trades "
+            "WHERE trade_date = ? AND reject_reason IS NULL GROUP BY symbol", (date,)).fetchall())
+        conn.executemany("INSERT INTO prices VALUES (?, ?, ?, ?)",
+                         [(date, symbol, price, volumes.get(symbol, 0))
+                          for symbol, price in sorted(prices.items())])
         instruments = {r["symbol"]: r for r in conn.execute("SELECT * FROM instruments")}
         _settle_positions(conn, date, previous, prices, instruments)
         if ledger.balance(conn, ledger.VARIATION) != 0:
@@ -112,6 +120,7 @@ def _settle_positions(conn, date, previous, prices, instruments) -> None:
               FROM trades WHERE trade_date = :date AND reject_reason IS NULL)
         GROUP BY member_id, symbol""", {"date": date})}
 
+    closing = {}
     for member, symbol in sorted(opening.keys() | traded.keys()):
         if symbol not in prices:
             raise ClearingError(f"no closing price for {symbol} on {date}")
@@ -136,15 +145,44 @@ def _settle_positions(conn, date, previous, prices, instruments) -> None:
 
         end = start + net
         if end:
-            value = abs(end) * price * terms["multiplier"]
-            conn.execute("INSERT INTO positions VALUES (?, ?, ?, ?, ?)",
-                         (date, member, symbol, end, percent_round_up(value, terms["margin_bps"])))
+            closing[member, symbol] = end
+    _save_positions(conn, date, closing, prices, instruments)
+
+
+def _save_positions(conn, date, closing, prices, instruments) -> None:
+    """Store each closing position with its margin.
+
+    If a member defaults, the house has to sell its positions. A position that is large
+    next to what normally trades in a day cannot be sold quickly without pushing the price
+    down, so the contracts above a share of average volume carry extra margin.
+    """
+    limits = _liquid_limits(conn, instruments)
+    for (member, symbol), quantity in closing.items():
+        terms = instruments[symbol]
+        contract_value = prices[symbol] * terms["multiplier"]
+        margin = percent_round_up(abs(quantity) * contract_value, terms["margin_bps"])
+        excess = max(0, abs(quantity) - limits[symbol])
+        excess_margin = percent_round_up(excess * contract_value, terms["margin_bps"])
+        addon = percent_round_up(excess_margin, terms["addon_bps"])
+        conn.execute("INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?)",
+                     (date, member, symbol, quantity, margin, addon))
+
+
+def _liquid_limits(conn, instruments) -> dict[str, int]:
+    """Contracts a member may hold in each instrument before the add-on applies."""
+    days = [r[0] for r in conn.execute(
+        "SELECT close_date FROM closed_days ORDER BY close_date DESC LIMIT ?", (VOLUME_DAYS,))]
+    volumes = dict(conn.execute(
+        "SELECT symbol, SUM(volume) FROM prices WHERE price_date >= ? GROUP BY symbol",
+        (days[-1],)).fetchall())
+    return {symbol: volumes.get(symbol, 0) * terms["liquid_bps"] // (BPS * len(days))
+            for symbol, terms in instruments.items()}
 
 
 def _call_margin(conn, date: str) -> None:
     """Ask each member to top up to its requirement. One that cannot pay defaults."""
     required = dict(conn.execute(
-        "SELECT member_id, SUM(margin_cents) FROM positions WHERE close_date = ? "
+        "SELECT member_id, SUM(margin_cents + addon_cents) FROM positions WHERE close_date = ? "
         "GROUP BY member_id", (date,)).fetchall())
     members = conn.execute(
         "SELECT * FROM members WHERE defaulted_on IS NULL ORDER BY member_id").fetchall()

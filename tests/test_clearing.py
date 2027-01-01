@@ -102,3 +102,35 @@ def test_failed_close_changes_nothing(conn):
     assert clearing.last_closed_day(conn) is None
     clearing.close_day(conn, D1, {"CORN": 1_000})
     assert position(conn, D1, "ANA") == 10
+
+
+def add_ons(conn, date):
+    return {r["member_id"]: (r["margin_cents"], r["addon_cents"])
+            for r in conn.execute("SELECT * FROM positions WHERE close_date = ?", (date,))}
+
+
+def test_position_too_big_for_the_market_pays_double_on_the_excess(conn):
+    # RICE: 10 units, 10% margin, no fee, double margin above 30% of average daily volume.
+    clearing.add_instrument(conn, "RICE", 10, 1_000, 0, 3_000, 10_000)
+    clearing.submit_trades(conn, [
+        Trade("R1", D1, "RICE", "ANA", "BEN", 8, 1_000),
+        Trade("R2", D1, "RICE", "CAT", "BEN", 3, 1_000)])
+    clearing.close_day(conn, D1, {"RICE": 1_000})
+    # 11 contracts traded, so the limit is 3 whole contracts. One contract needs 1,000.
+    assert add_ons(conn, D1) == {"ANA": (8_000, 5_000), "BEN": (11_000, 8_000), "CAT": (3_000, 0)}
+    assert ledger.collateral(conn, "ANA") == 13_000  # the call includes the add-on
+
+    # Nobody trades on day 2. Average volume halves to 5.5, so the limit drops to 1.
+    clearing.close_day(conn, D2, {"RICE": 1_000})
+    assert add_ons(conn, D2) == {
+        "ANA": (8_000, 7_000), "BEN": (11_000, 10_000), "CAT": (3_000, 2_000)}
+    assert all(ok for _, ok, _ in run_checks(conn))
+
+
+def test_add_on_alone_can_cause_a_default(conn):
+    clearing.add_instrument(conn, "RICE", 10, 1_000, 0, 3_000, 10_000)
+    clearing.submit_trades(conn, [Trade("R1", D1, "RICE", "CAT", "BEN", 10, 1_000)])
+    clearing.close_day(conn, D1, {"RICE": 1_000})
+    # CAT can pay the normal 10,000 but not the extra 7,000.
+    call = conn.execute("SELECT * FROM margin_calls WHERE member_id = 'CAT'").fetchone()
+    assert (call["amount_cents"], call["status"]) == (17_000, "missed")

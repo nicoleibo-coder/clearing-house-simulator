@@ -10,4 +10,4 @@
   beyond the paid margin calls it lists as input.
 - The same seed must always give the same books, row for row.
 - All data is simulated. Never add real market, member or personal data.
-- Update "Known limits" in the README when a limit is removed.
+- Update "What it cannot do yet" in the README when a limit is removed.
