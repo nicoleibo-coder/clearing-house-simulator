@@ -1,0 +1,25 @@
+[project]
+name = "clearing-house-simulator"
+version = "0.1.0"
+description = "Central clearing house and portfolio ledger simulator. Simulated data only."
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["clearinghouse"]
+package-data = { clearinghouse = ["schema.sql"] }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
