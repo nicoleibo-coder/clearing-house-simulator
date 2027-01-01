@@ -1,38 +1,42 @@
 # Clearing house simulator
 
 When two firms trade futures, neither wants to depend on the other still being solvent next
-month. A clearing house solves that by becoming the buyer to every seller and the seller to
-every buyer. In exchange it takes on a hard job: it must know, every day and to the cent, who
-owes what, and it must hold enough collateral to survive a member going bust.
+month. A clearing house, or central counterparty, solves that by becoming the buyer to every
+seller and the seller to every buyer. It must then know, every day and to the cent, who owes
+what, and hold enough collateral to survive a member going bust.
 
-This project simulates that job. It accepts trades, settles gains and losses daily, calls
-margin, and records every cash movement in a double-entry ledger. All members, trades and
-prices are made up.
+The goal of this project is an engine for the moment those books turn out to be wrong. Given a
+late correction to an old trade, it should find which members and days the correction touches,
+recompute only those, and book the difference without editing history.
 
-## Why corrections and defaults are hard
+**Status:** the daily clearing cycle that the engine will work on is built and tested. The
+correction engine and the default cascade are not built yet.
 
-A normal day is easy. Two things make it difficult, and they get worse together.
+## The problem
 
 **Late corrections.** Suppose a trade from six weeks ago was booked at the wrong price. Fixing
 it changes that day's gains, which changes the collateral each side held, which may change a
 margin call, and every day since was built on the result. The books cannot simply be
-rewritten, because members have already paid and received cash on the old figures. The correction
-has to leave the old statements as they were issued and still bring today's balances to exactly
-where they should be.
+rewritten, because members have already paid and received cash on the old figures. The
+correction has to leave the old statements as they were issued and still bring today's balances
+to exactly where they should be.
 
-**Defaults.** When a member cannot pay, the house is left holding its positions and has to sell
-them. If a position is larger than the market normally trades in a day, there may be no buyers
-near the last price, and selling pushes the price down further. The loss then has to be shared
-out in a fixed order, to the cent.
+**Retroactive defaults.** A correction can show that a member should have defaulted earlier, or
+never should have. Everything that followed from that default is then in question too.
 
-**Both at once.** A correction can show that a member should have defaulted earlier, or should
-not have defaulted at all.
+**The default cascade.** When a member defaults, the house has to sell its positions. If they
+are larger than the market normally trades in a day, selling moves the price. The new price
+means losses and margin calls for everyone else holding the same contract, and the next member
+may fail as well. At each step the loss is shared out in a fixed order, called the waterfall:
+the failed member's collateral, its default fund contribution, the house's own capital, then the
+other members' contributions.
 
 ## What works today
 
 At the close of each day the simulator nets trades into positions, moves gains and losses
-between members, charges fees and calls margin. A member that cannot pay is marked as defaulted
-and can no longer trade.
+between members, charges fees and calls margin. Every cash movement is posted to an append-only
+double-entry ledger. A member that cannot pay a margin call is marked as defaulted and can no
+longer trade.
 
 Margin has two parts:
 
@@ -42,40 +46,45 @@ Margin has two parts:
   includes one, `CORP`, which gets about 2% of the trades.
 
 The results are checked against a separate calculation that starts again from the raw trades.
+All members, trades and prices are made up. A run has 8 members by default (`--members` changes
+that) and 5 instruments.
 
-What it cannot do yet:
+## What it cannot do yet
 
 - **Corrections are refused.** Once a day is closed, nothing dated that day can change.
-- **Defaults are recorded, not resolved.** The positions stay open and nobody covers the loss.
+- **Defaults are recorded, not resolved.** Positions stay open, there is no liquidation or
+  cascade, and nobody covers the loss. There is no default fund.
 - **Recovery is per day.** A crash during a close discards that close and runs it again. Margin
   is not calculated during the day.
 - **The reference has gaps.** It recomputes balances, and the last day's margin, but takes the
   recorded margin payments and defaults as given.
-- **Excess collateral is not paid back**, and portfolios have no cost basis.
+- **The market is small.** The instrument list is fixed at 5, against a target of about 20.
+- **Excess collateral is not paid back** to members.
 
 ## The target
 
+About 40 members and 20 instruments, some of them thinly traded.
+
 > After 1 million simulated trades over 250 days, with 1,000 late corrections arriving one at a
-> time and at least 3 member defaults, every position, balance and margin call matches an
+> time and at least 3 member defaults, every position, cash balance and margin call matches an
 > independent reference model to the cent. 99% of corrections are applied and saved in under
 > 100 milliseconds. Killing the process at any moment loses nothing.
 
-None of this is met yet, because corrections are not supported. For scale: on a 4-core Linux
-machine, running the daily closes for the same 1 million trades takes about 3 seconds, with
-another 7 to accept the trades. Re-running closes after each correction would therefore miss the
-target by a wide margin for anything but the most recent days. `python scripts/benchmark.py`
-repeats the measurement.
+None of this is met yet, because corrections are not supported. For scale: with 40 members and
+today's 5 instruments, the daily closes for 1 million trades take about 8 seconds on a 4-core
+Linux machine, or roughly 30 milliseconds a day. Running them again after each correction would
+pass the 100 millisecond limit after only a few days of history. The engine has to do less work
+than that. `python scripts/benchmark.py 250 4000 40` repeats the measurement.
 
-## Milestones
+## Plan
 
-| | Milestone | Done when |
+| | Stage | Done when |
 | --- | --- | --- |
-| 1 | Reference model that also recomputes margin calls and defaults | 1,000 random markets agree on every figure, and 10 deliberately planted bugs are all caught |
-| 2 | Late trades and corrections, booked as new ledger entries | 1,000 random correction sequences match the reference, and every old statement reprints unchanged |
-| 3 | Default management: sell the positions at a price that reflects their size, then share the loss in order | Each layer of losses matches a case worked by hand, and 1,000 random defaults add up to the cent |
+| 1 | Reference model that also recomputes margin calls and defaults | It agrees with the daily close on random markets, and 10 deliberately planted bugs are all caught |
+| 2 | Correction engine: adjusting entries, and recomputing only the members and days affected | 1,000 random correction sequences match the reference, and every issued statement reprints unchanged |
+| 3 | Default management: liquidation priced by size against liquidity, the waterfall and the cascade | Each layer of losses matches a case worked by hand, and a cascade of at least 3 defaults matches the reference |
 | 4 | Margin during the day, with recovery from a crash at any point | 1,000 kills at random moments all recover to identical books |
-| 5 | Speed | The target above is met, then repeated with 10 million trades |
-| 6 | Portfolio ledger with tax lots, realised gains and client accounts | Every portfolio agrees with the clearing house every day, corrections included |
+| 5 | Performance | The full target is met, then repeated with 10 million trades |
 
 ## Run it
 

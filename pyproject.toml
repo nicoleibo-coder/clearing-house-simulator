@@ -1,7 +1,7 @@
 [project]
 name = "clearing-house-simulator"
 version = "0.1.0"
-description = "Central clearing house and portfolio ledger simulator. Simulated data only."
+description = "Clearing house simulator built around a late-correction engine. Simulated data only."
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = []

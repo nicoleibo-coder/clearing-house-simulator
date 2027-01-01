@@ -1,4 +1,4 @@
-"""Time each part of a run. Usage: python scripts/benchmark.py [days] [trades per day]"""
+"""Time each part of a run. Usage: python scripts/benchmark.py [days] [trades per day] [members]"""
 
 import sys
 import tempfile
@@ -13,8 +13,9 @@ from clearinghouse.db import connect
 
 
 def main() -> None:
-    days, per_day = (int(a) for a in (sys.argv[1:] + ["250", "4000"][len(sys.argv) - 1:]))
-    settings = simulator.Settings(days=days, trades_per_day=per_day)
+    given = [int(a) for a in sys.argv[1:]]
+    days, per_day, members = given + [250, 4000, 8][len(given):]
+    settings = simulator.Settings(days=days, trades_per_day=per_day, members=members)
     with tempfile.TemporaryDirectory() as folder:
         conn = connect(f"{folder}/bench.db")
         simulator.setup(conn, settings)
@@ -32,7 +33,7 @@ def main() -> None:
         rejected = conn.execute(
             "SELECT COUNT(*) FROM trades WHERE reject_reason IS NOT NULL").fetchone()[0]
         conn.close()
-    print(f"{days * per_day:,} trades over {days} days, {rejected:,} rejected")
+    print(f"{days * per_day:,} trades over {days} days, {members} members, {rejected:,} rejected")
     print(f"accept {accept:.1f}s, close {close:.1f}s, check {check:.1f}s, "
           f"checks {'pass' if passed else 'FAIL'}")
 

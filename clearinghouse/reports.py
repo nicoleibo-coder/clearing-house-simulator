@@ -19,7 +19,7 @@ def member_summary(conn) -> list[dict]:
     return result
 
 
-def portfolio(conn, member_id: str) -> list:
+def open_positions(conn, member_id: str) -> list:
     """A member's open positions at the last close."""
     return conn.execute("""
         SELECT p.symbol, p.quantity, r.price_cents, p.margin_cents, p.addon_cents,
